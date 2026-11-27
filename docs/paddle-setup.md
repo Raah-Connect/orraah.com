@@ -94,6 +94,9 @@ https://your-tunnel-domain/api/webhook
 3. Founder confirmation email is sent via Resend.
 4. Founder slot counts load in store UI (if ORDER_DB_READ_URL is configured).
 5. If ORDER_DB_URL is configured, verify persistence in droplet DB.
+6. Planet checkout redirects to `/claim/{transaction_id}` when Paddle emits `checkout.completed`.
+7. Vercel mints a short-lived claim bearer token via dispenser admin auth (`POST /v1/claims/token`) and buyer claim requests use `Authorization: Bearer <claim-token>`.
+8. Claim status endpoint returns all planets in a multi-quantity order and each planet can be downloaded independently (passport + key file).
 
 ## 6) Common issues
 

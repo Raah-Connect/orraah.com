@@ -53,6 +53,26 @@ function shouldForwardEvent(event) {
   return PAID_EVENT_TYPES.has(eventType) && PAID_TRANSACTION_STATUSES.has(transactionStatus);
 }
 
+function resolveTransactionId(event) {
+  const candidates = [
+    event?.data?.id,
+    event?.data?.transaction_id,
+    event?.data?.transactionId,
+    event?.data?.custom_data?.transaction_id,
+    event?.data?.custom_data?.transactionId,
+    event?.transaction_id,
+    event?.transactionId,
+  ];
+
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (trimmed) return trimmed;
+  }
+
+  return null;
+}
+
 async function forwardToOrderDb(rawBody, paddleSignature) {
   const orderDbUrl = process.env.ORDER_DB_URL;
   if (!orderDbUrl) {
@@ -110,23 +130,25 @@ export async function POST(request) {
       }
 
       if (shouldForwardEvent(event)) {
+        const transactionId = resolveTransactionId(event);
         await forwardToOrderDb(rawBody, signatureHeader ?? "");
         return Response.json({
           received: true,
           duplicate: false,
           ignored: false,
           reason: null,
-          transactionId: event?.data?.id ?? null,
+          transactionId,
           notificationId: event?.notification_id ?? event?.event_id ?? null,
         });
       }
 
+      const transactionId = resolveTransactionId(event);
       return Response.json({
         received: true,
         duplicate: false,
         ignored: true,
         reason: "not_paid_or_not_completed",
-        transactionId: event?.data?.id ?? null,
+        transactionId,
         notificationId: event?.notification_id ?? event?.event_id ?? null,
       });
     }

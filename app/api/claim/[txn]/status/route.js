@@ -1,0 +1,36 @@
+export const runtime = "nodejs";
+
+function getClaimsApiBaseUrl() {
+  return process.env.PLANETS_API_URL ?? process.env.NEXT_PUBLIC_PLANETS_API_URL ?? "";
+}
+
+export async function GET(request, { params }) {
+  const apiBase = getClaimsApiBaseUrl();
+  if (!apiBase) {
+    return Response.json({ error: "Claim service is not configured" }, { status: 500 });
+  }
+
+  const authHeader = request.headers.get("authorization") ?? "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return Response.json({ error: "Missing bearer token" }, { status: 401 });
+  }
+
+  const { txn } = await params;
+  const response = await fetch(`${apiBase}/api/claim/${encodeURIComponent(txn)}/status`, {
+    method: "GET",
+    cache: "no-store",
+    headers: {
+      Authorization: authHeader,
+    },
+  });
+
+  const contentType = response.headers.get("content-type") ?? "application/json";
+  const bodyText = await response.text();
+  return new Response(bodyText, {
+    status: response.status,
+    headers: {
+      "content-type": contentType,
+      "cache-control": "no-store",
+    },
+  });
+}
