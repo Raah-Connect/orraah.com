@@ -102,7 +102,7 @@ async function forwardToOrderDb(rawBody, paddleSignature) {
     throw new Error(`Order DB forward failed (${response.status}): ${errorBody.slice(0, 240)}`);
   }
 
-  return { attempted: true };
+  return { attempted: true, status: response.status };
 }
 
 export async function POST(request) {
@@ -110,18 +110,12 @@ export async function POST(request) {
   const signatureHeader = request.headers.get("paddle-signature");
   try {
     const hasRemoteOrderDb = Boolean(process.env.ORDER_DB_URL);
+    console.log("[webhook] received", {
+      mode: hasRemoteOrderDb ? "forward" : "local_ingest",
+      hasSignature: Boolean(signatureHeader),
+    });
+
     if (hasRemoteOrderDb) {
-      const isValidSignature = verifyPaddleSignature({
-        rawBody,
-        signatureHeader,
-        webhookSecret: process.env.PADDLE_WEBHOOK_SECRET,
-        timestampToleranceSec: Number(process.env.PADDLE_WEBHOOK_MAX_SKEW_SEC ?? 300),
-      });
-
-      if (!isValidSignature) {
-        return Response.json({ error: "Invalid webhook signature" }, { status: 401 });
-      }
-
       let event;
       try {
         event = JSON.parse(rawBody);
@@ -129,9 +123,44 @@ export async function POST(request) {
         return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
       }
 
+      const eventType = String(event?.event_type ?? "");
+      const transactionStatus = String(event?.data?.status ?? "").toLowerCase();
+      const transactionId = resolveTransactionId(event);
+      const notificationId = event?.notification_id ?? event?.event_id ?? null;
+
+      const isValidSignature = verifyPaddleSignature({
+        rawBody,
+        signatureHeader,
+        webhookSecret: process.env.PADDLE_WEBHOOK_SECRET,
+        timestampToleranceSec: Number(process.env.PADDLE_WEBHOOK_MAX_SKEW_SEC ?? 300),
+      });
+      console.log("[webhook] signature_check", {
+        valid: isValidSignature,
+        eventType,
+        transactionStatus,
+        transactionId,
+        notificationId,
+      });
+
+      if (!isValidSignature) {
+        return Response.json({ error: "Invalid webhook signature" }, { status: 401 });
+      }
+
       if (shouldForwardEvent(event)) {
-        const transactionId = resolveTransactionId(event);
-        await forwardToOrderDb(rawBody, signatureHeader ?? "");
+        console.log("[webhook] forwarding", {
+          eventType,
+          transactionStatus,
+          transactionId,
+          notificationId,
+        });
+        const forwardResult = await forwardToOrderDb(rawBody, signatureHeader ?? "");
+        console.log("[webhook] forward_response", {
+          eventType,
+          transactionStatus,
+          transactionId,
+          notificationId,
+          status: forwardResult.status ?? null,
+        });
         return Response.json({
           received: true,
           duplicate: false,
@@ -142,7 +171,12 @@ export async function POST(request) {
         });
       }
 
-      const transactionId = resolveTransactionId(event);
+      console.log("[webhook] ignored_not_paid_or_completed", {
+        eventType,
+        transactionStatus,
+        transactionId,
+        notificationId,
+      });
       return Response.json({
         received: true,
         duplicate: false,
@@ -180,7 +214,7 @@ export async function POST(request) {
       notificationId: result.notificationId ?? null,
     });
   } catch (error) {
-    console.error("Webhook ingestion error:", error);
+    console.error("[webhook] ingestion_error", error);
     // Non-2xx keeps provider retries enabled on transient database errors.
     return Response.json({ error: "Unable to ingest webhook" }, { status: 500 });
   }
