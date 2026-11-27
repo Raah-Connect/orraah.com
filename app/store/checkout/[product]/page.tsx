@@ -173,10 +173,10 @@ export default function ProductCheckoutPage() {
         debug: false,
         eventCallback: (event) => {
           if (isPlanetIdentity && event.name === "checkout.completed") {
-            const detail = event.data ?? {};
+            const detail = (event.data ?? null) as Record<string, unknown> | null;
             const transactionId =
-              (typeof detail?.transaction_id === "string" && detail.transaction_id.trim()) ||
-              (typeof detail?.id === "string" && detail.id.trim()) ||
+              (typeof detail?.["transaction_id"] === "string" && detail["transaction_id"].trim()) ||
+              (typeof detail?.["id"] === "string" && detail["id"].trim()) ||
               "";
             if (transactionId) {
               router.push(`/claim/${encodeURIComponent(transactionId)}`);
