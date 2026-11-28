@@ -1,4 +1,5 @@
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 function getClaimsApiBaseUrl() {
   return process.env.PLANETS_API_URL ?? process.env.NEXT_PUBLIC_PLANETS_API_URL ?? "";
@@ -16,20 +17,28 @@ export async function GET(request, { params }) {
   }
 
   const { txn, patp } = await params;
-  const response = await fetch(
-    `${apiBase}/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(patp)}/keyfile`,
-    {
-      method: "GET",
-      cache: "no-store",
-      headers: {
-        Authorization: authHeader,
-      },
-    }
+  const upstreamUrl = new URL(
+    `${apiBase}/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(patp)}/keyfile`
   );
+  upstreamUrl.searchParams.set("fresh", `${Date.now()}-${crypto.randomUUID()}`);
+  const response = await fetch(upstreamUrl, {
+    method: "GET",
+    cache: "no-store",
+    headers: {
+      Authorization: authHeader,
+      "Cache-Control": "no-cache, no-store, max-age=0",
+      Pragma: "no-cache",
+    },
+  });
 
   const body = await response.arrayBuffer();
   const headers = new Headers();
-  headers.set("cache-control", "no-store");
+  headers.set(
+    "cache-control",
+    "private, no-store, no-cache, must-revalidate, max-age=0"
+  );
+  headers.set("pragma", "no-cache");
+  headers.set("expires", "0");
   const contentType = response.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
   const contentDisposition = response.headers.get("content-disposition");

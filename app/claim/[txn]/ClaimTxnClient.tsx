@@ -225,11 +225,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
         kind === "passport"
           ? `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/passport`
           : `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/keyfile`;
-      const requestedPath =
-        kind === "passport"
-          ? (planet.passportPath ?? defaultPath)
-          : (planet.keyfilePath ?? defaultPath);
-      const downloadUrl = requestedPath;
+      const downloadUrl = `${defaultPath}?fresh=${Date.now()}-${crypto.randomUUID()}`;
       const response = await fetch(downloadUrl, {
         method: "GET",
         cache: "no-store",
