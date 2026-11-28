@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductId } from "@/lib/products";
 import ClaimTxnClient from "../claim/[txn]/ClaimTxnClient";
@@ -35,17 +35,27 @@ export default function WelcomePage() {
 
 function WelcomePageContent() {
   const searchParams = useSearchParams();
+  const productParam = searchParams.get("product");
+  const storedPlanetTxn = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return window.sessionStorage.getItem("latest_planet_txn")?.trim() ?? "";
+    } catch {
+      return "";
+    }
+  }, []);
+
   const checkoutTransactionId =
     searchParams.get("_ptxn")?.trim() ||
     searchParams.get("ptxn")?.trim() ||
     searchParams.get("transaction_id")?.trim() ||
+    (productParam === "planet-identity" ? storedPlanetTxn : "") ||
     "";
 
   if (checkoutTransactionId) {
     return <ClaimTxnClient txn={checkoutTransactionId} />;
   }
 
-  const productParam = searchParams.get("product");
   const productId = productParam && isProductId(productParam) ? productParam : null;
   const product = productId ? PRODUCT_CATALOG[productId] : null;
 

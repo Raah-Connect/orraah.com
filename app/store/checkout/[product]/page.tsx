@@ -179,6 +179,11 @@ export default function ProductCheckoutPage() {
               (typeof detail?.["id"] === "string" && detail["id"].trim()) ||
               "";
             if (transactionId) {
+              try {
+                window.sessionStorage.setItem("latest_planet_txn", transactionId);
+              } catch {
+                // Ignore storage write errors.
+              }
               router.push(`/claim/${encodeURIComponent(transactionId)}`);
               return;
             }
