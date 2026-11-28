@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductId } from "@/lib/products";
+import ClaimTxnClient from "../claim/[txn]/ClaimTxnClient";
 
 const PRODUCT_WELCOME_COPY: Partial<Record<ProductId, { title: string; body: string }>> = {
   "founders-combo": {
@@ -12,7 +13,7 @@ const PRODUCT_WELCOME_COPY: Partial<Record<ProductId, { title: string; body: str
   },
   "planet-identity": {
     title: "Planet identity secured",
-    body: "Your order is complete. We will follow up with identity provisioning details so you can claim your Urbit planet.",
+    body: "Your order is complete. We are preparing your passport and key file claim flow now. If it is still processing, we retry every 5 seconds.",
   },
   "remote-access-custom-subdomain": {
     title: "Remote access reserved",
@@ -33,7 +34,6 @@ export default function WelcomePage() {
 }
 
 function WelcomePageContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const checkoutTransactionId =
     searchParams.get("_ptxn")?.trim() ||
@@ -41,13 +41,8 @@ function WelcomePageContent() {
     searchParams.get("transaction_id")?.trim() ||
     "";
 
-  useEffect(() => {
-    if (!checkoutTransactionId) return;
-    router.replace(`/claim/${encodeURIComponent(checkoutTransactionId)}`);
-  }, [checkoutTransactionId, router]);
-
   if (checkoutTransactionId) {
-    return <WelcomeCard title="Preparing your claim" body="Redirecting to your planet claim page..." />;
+    return <ClaimTxnClient txn={checkoutTransactionId} />;
   }
 
   const productParam = searchParams.get("product");

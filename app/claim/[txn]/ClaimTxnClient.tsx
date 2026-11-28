@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 
 const POLL_INTERVAL_MS = 3000;
+const TOKEN_RETRY_INTERVAL_MS = 5000;
+const TOKEN_RETRY_MAX_MS = 5 * 60 * 1000;
+const TOKEN_RETRY_MAX_ATTEMPTS = Math.floor(TOKEN_RETRY_MAX_MS / TOKEN_RETRY_INTERVAL_MS);
 const GENERIC_NOT_FOUND_MESSAGE =
   "We couldn't find a claim for this link yet. If checkout just completed, please wait a moment and retry.";
 
@@ -117,39 +120,86 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
   const [status, setStatus] = useState<ClaimStatus>("processing");
   const [planets, setPlanets] = useState<PlanetClaim[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [retryInfo, setRetryInfo] = useState<string | null>(null);
+  const [retryAttempt, setRetryAttempt] = useState(0);
+  const [retryCountdownSec, setRetryCountdownSec] = useState(0);
   const [activePlanetIndex, setActivePlanetIndex] = useState<number | null>(null);
   const [claimToken, setClaimToken] = useState<string>("");
 
   const canPoll = status === "processing" || status === "claiming";
   const apiConfigured = true;
+  const showProgressPanel = loading || status === "processing" || Boolean(retryInfo);
+  const progressAttempt = Math.min(
+    Math.max(retryAttempt, showProgressPanel ? 1 : 0),
+    TOKEN_RETRY_MAX_ATTEMPTS
+  );
+  const progressWidthPct = Math.min((progressAttempt / TOKEN_RETRY_MAX_ATTEMPTS) * 100, 100);
+
+  async function waitWithCountdown(seconds: number) {
+    for (let remaining = seconds; remaining > 0; remaining -= 1) {
+      setRetryCountdownSec(remaining);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    setRetryCountdownSec(0);
+  }
 
   const mintClaimToken = useCallback(async () => {
-    const response = await fetch("/api/claim/token", {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        transactionId: txn,
-      }),
-    });
+    const startedAt = Date.now();
 
-    if (!response.ok) {
-      throw new Error(`claim_token_failed_${response.status}`);
+    let attempt = 0;
+    while (Date.now() - startedAt < TOKEN_RETRY_MAX_MS) {
+      attempt += 1;
+      setRetryAttempt(attempt);
+      const response = await fetch("/api/claim/token", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          transactionId: txn,
+        }),
+      });
+
+      if (response.status === 404) {
+        setRetryInfo("Claim still processing.");
+        await waitWithCountdown(TOKEN_RETRY_INTERVAL_MS / 1000);
+        continue;
+      }
+
+      if (!response.ok) {
+        setRetryInfo(null);
+        setRetryAttempt(0);
+        setRetryCountdownSec(0);
+        throw new Error(`claim_token_failed_${response.status}`);
+      }
+
+      const { token, expiresAt } = await response.json();
+      if (typeof token !== "string" || !token.trim()) {
+        setRetryInfo(null);
+        setRetryAttempt(0);
+        setRetryCountdownSec(0);
+        throw new Error("claim_token_missing");
+      }
+      if (typeof expiresAt !== "string" || !expiresAt.trim()) {
+        setRetryInfo(null);
+        setRetryAttempt(0);
+        setRetryCountdownSec(0);
+        throw new Error("claim_token_expiry_missing");
+      }
+
+      const normalizedToken = token.trim();
+      setClaimToken(normalizedToken);
+      setRetryInfo(null);
+      setRetryAttempt(0);
+      setRetryCountdownSec(0);
+      return normalizedToken;
     }
 
-    const { token, expiresAt } = await response.json();
-    if (typeof token !== "string" || !token.trim()) {
-      throw new Error("claim_token_missing");
-    }
-    if (typeof expiresAt !== "string" || !expiresAt.trim()) {
-      throw new Error("claim_token_expiry_missing");
-    }
-
-    const normalizedToken = token.trim();
-    setClaimToken(normalizedToken);
-    return normalizedToken;
+    setRetryInfo(null);
+    setRetryAttempt(0);
+    setRetryCountdownSec(0);
+    throw new Error("claim_token_timeout");
   }, [txn]);
 
   const loadStatus = useCallback(
@@ -347,6 +397,23 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
         <p style={styles.kicker}>Planet claim</p>
         <h1 style={styles.heading}>Claim your purchase</h1>
         {content}
+        {showProgressPanel ? (
+          <div style={styles.retryPanel}>
+            <p style={styles.info}>{retryInfo ?? "Preparing your claim status..."}</p>
+            <p style={styles.retryText}>Attempt {progressAttempt} of {TOKEN_RETRY_MAX_ATTEMPTS}</p>
+            <p style={styles.retryText}>
+              {retryInfo ? `Retrying in ${retryCountdownSec || 5}s` : "Checking now..."}
+            </p>
+            <div style={styles.progressTrack}>
+              <div
+                style={{
+                  ...styles.progressFill,
+                  width: `${progressWidthPct}%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
         {error ? <p style={styles.error}>{error}</p> : null}
         <Link href="/store" style={styles.link}>
           Back to store
@@ -457,6 +524,36 @@ const styles: Record<string, React.CSSProperties> = {
     marginTop: "12px",
     marginBottom: "12px",
     color: "#b91c1c",
+  },
+  info: {
+    marginTop: "12px",
+    marginBottom: "8px",
+    color: "#1452b3",
+  },
+  retryPanel: {
+    marginTop: "4px",
+    marginBottom: "12px",
+  },
+  retryText: {
+    margin: 0,
+    marginBottom: "6px",
+    color: "#1452b3",
+    fontSize: "13px",
+    fontFamily: "DM Mono, monospace",
+  },
+  progressTrack: {
+    width: "100%",
+    maxWidth: "320px",
+    height: "8px",
+    borderRadius: "999px",
+    background: "#dbeafe",
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: "999px",
+    background: "#1a6fe8",
+    transition: "width 0.2s ease",
   },
   link: {
     display: "inline-flex",
