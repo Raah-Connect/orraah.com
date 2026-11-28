@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductId } from "@/lib/products";
 
 const PRODUCT_WELCOME_COPY: Partial<Record<ProductId, { title: string; body: string }>> = {
@@ -24,9 +24,7 @@ function isProductId(value: string): value is ProductId {
   return value in PRODUCT_CATALOG;
 }
 
-export default function WelcomePage({
-}: {
-}) {
+export default function WelcomePage() {
   return (
     <Suspense fallback={<WelcomeCard title="Welcome to Orraah" body="Your checkout is complete. You can now continue to your dashboard and start using your plan." />}>
       <WelcomePageContent />
@@ -35,7 +33,23 @@ export default function WelcomePage({
 }
 
 function WelcomePageContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const checkoutTransactionId =
+    searchParams.get("_ptxn")?.trim() ||
+    searchParams.get("ptxn")?.trim() ||
+    searchParams.get("transaction_id")?.trim() ||
+    "";
+
+  useEffect(() => {
+    if (!checkoutTransactionId) return;
+    router.replace(`/claim/${encodeURIComponent(checkoutTransactionId)}`);
+  }, [checkoutTransactionId, router]);
+
+  if (checkoutTransactionId) {
+    return <WelcomeCard title="Preparing your claim" body="Redirecting to your planet claim page..." />;
+  }
+
   const productParam = searchParams.get("product");
   const productId = productParam && isProductId(productParam) ? productParam : null;
   const product = productId ? PRODUCT_CATALOG[productId] : null;

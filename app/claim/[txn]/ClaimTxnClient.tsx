@@ -14,6 +14,8 @@ type PlanetClaim = {
   patp: string;
   status: ClaimStatus;
   downloadPath: string | null;
+  passportPath: string | null;
+  keyfilePath: string | null;
   claimedAt: string | null;
 };
 
@@ -46,29 +48,45 @@ function normalizePatp(value: unknown, fallbackIndex: number) {
 function normalizePlanets(payload: Record<string, unknown>): PlanetClaim[] {
   if (!Array.isArray(payload.planets)) return [];
 
-  return payload.planets
-    .map((raw, index) => {
-      if (!raw || typeof raw !== "object") return null;
-      const row = raw as Record<string, unknown>;
-      const parsedIndex = Number(row.index ?? index + 1);
-      const downloadPathValue =
-        (typeof row.downloadPath === "string" && row.downloadPath.trim()) ||
-        (typeof row.download_path === "string" && row.download_path.trim()) ||
-        (typeof row.passportPath === "string" && row.passportPath.trim()) ||
-        (typeof row.passport_path === "string" && row.passport_path.trim()) ||
-        "";
-      return {
-        index: Number.isFinite(parsedIndex) && parsedIndex > 0 ? parsedIndex : index + 1,
-        patp: normalizePatp(row.patp, index + 1),
-        status: normalizeClaimStatus(row.status),
-        downloadPath: downloadPathValue || null,
-        claimedAt:
-          (typeof row.claimedAt === "string" && row.claimedAt) ||
-          (typeof row.claimed_at === "string" && row.claimed_at) ||
-          null,
-      } satisfies PlanetClaim;
-    })
-    .filter((planet): planet is PlanetClaim => planet !== null);
+  const parsedPlanets: PlanetClaim[] = [];
+
+  for (let index = 0; index < payload.planets.length; index += 1) {
+    const raw = payload.planets[index];
+    if (!raw || typeof raw !== "object") continue;
+
+    const row = raw as Record<string, unknown>;
+    const parsedIndex = Number(row.index ?? index + 1);
+    const downloads =
+      row.downloads && typeof row.downloads === "object"
+        ? (row.downloads as Record<string, unknown>)
+        : null;
+
+    const passportPath =
+      (typeof downloads?.passport === "string" && downloads.passport.trim()) || null;
+    const keyfilePath =
+      (typeof downloads?.keyfile === "string" && downloads.keyfile.trim()) || null;
+    const downloadPathValue =
+      (typeof row.downloadPath === "string" && row.downloadPath.trim()) ||
+      (typeof row.download_path === "string" && row.download_path.trim()) ||
+      (typeof row.passportPath === "string" && row.passportPath.trim()) ||
+      (typeof row.passport_path === "string" && row.passport_path.trim()) ||
+      "";
+
+    parsedPlanets.push({
+      index: Number.isFinite(parsedIndex) && parsedIndex > 0 ? parsedIndex : index + 1,
+      patp: normalizePatp(row.patp ?? row.planet, index + 1),
+      status: normalizeClaimStatus(row.status),
+      downloadPath: downloadPathValue || null,
+      passportPath: passportPath ?? downloadPathValue ?? null,
+      keyfilePath,
+      claimedAt:
+        (typeof row.claimedAt === "string" && row.claimedAt) ||
+        (typeof row.claimed_at === "string" && row.claimed_at) ||
+        null,
+    });
+  }
+
+  return parsedPlanets;
 }
 
 function parseStatusPayload(payload: unknown): ParsedStatus {
@@ -207,7 +225,11 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
         kind === "passport"
           ? `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/passport`
           : `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/keyfile`;
-      const downloadUrl = defaultPath;
+      const requestedPath =
+        kind === "passport"
+          ? (planet.passportPath ?? defaultPath)
+          : (planet.keyfilePath ?? defaultPath);
+      const downloadUrl = requestedPath;
       const response = await fetch(downloadUrl, {
         method: "GET",
         cache: "no-store",
