@@ -148,7 +148,7 @@ export default function DownloadPage() {
         <TopNavigator />
         <h1 className="dl-title">Download Orraah</h1>
         <p className="dl-sub">
-          Version 0.1.9 — Available for Windows, macOS, and Linux.
+          Version 0.1.10 — Available for Windows, macOS, and Linux.
         </p>
 
         <div className="dl-grid">
@@ -156,7 +156,7 @@ export default function DownloadPage() {
             <img src="/windowslogo.png" alt="Windows" className="dl-card-icon" />
             <div className="dl-card-title">Windows</div>
             <a
-              href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/windows-x86_64/Orraah_0.1.9_x64_en-US.msi"
+              href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/windows-x86_64/Orraah_0.1.10_x64_en-US.msi"
               className="dl-btn"
             >
               ↓ Download for Windows
@@ -167,7 +167,7 @@ export default function DownloadPage() {
             <img src="/applelogo.jpeg" alt="macOS" className="dl-card-icon" />
             <div className="dl-card-title">macOS</div>
             <a
-              href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/darwin-universal/Orraah_0.1.9_universal.dmg"
+              href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/darwin-universal/Orraah_0.1.10_universal.dmg"
               
               className="dl-btn"
             >
@@ -180,19 +180,19 @@ export default function DownloadPage() {
             <div className="dl-card-title">Linux</div>
             <div className="dl-actions">
               <a
-                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah_0.1.9_amd64.AppImage"
+                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah_0.1.10_amd64.AppImage"
                 className="dl-btn dl-btn-small"
               >
                 ↓ Download .appimage
               </a>
               <a
-                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah_0.1.9_amd64.deb"
+                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah_0.1.10_amd64.deb"
                 className="dl-btn dl-btn-small"
               >
                 ↓ Download .deb
               </a>
               <a
-                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah-0.1.9-1.x86_64.rpm"
+                href="https://orraah.sfo3.cdn.digitaloceanspaces.com/updates/linux-x86_64/Orraah-0.1.10-1.x86_64.rpm"
                 className="dl-btn dl-btn-small"
               >
                 ↓ Download .rpm
