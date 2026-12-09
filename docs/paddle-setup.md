@@ -39,6 +39,7 @@ Server vars:
 PADDLE_API_KEY=pdl_live_api_key_here
 PADDLE_WEBHOOK_SECRET=pdl_ntfset_signing_secret_here
 RESEND_API_KEY=re_your_resend_api_key
+PLANETS_API_URL=https://api.orraah.com
 ```
 
 Optional droplet persistence:
@@ -95,8 +96,18 @@ https://your-tunnel-domain/api/webhook
 4. Founder slot counts load in store UI (if ORDER_DB_READ_URL is configured).
 5. If ORDER_DB_URL is configured, verify persistence in droplet DB.
 6. Planet checkout redirects to `/claim/{transaction_id}` when Paddle emits `checkout.completed`.
-7. Vercel mints a short-lived claim bearer token via dispenser admin auth (`POST /v1/claims/token`) and buyer claim requests use `Authorization: Bearer <claim-token>`.
-8. Claim status endpoint returns all planets in a multi-quantity order and each planet can be downloaded independently (passport + key file).
+7. Planet fulfillment emails a 24-hour recovery link in the form `/claim/{transactionId}?recovery={token}`.
+8. The browser exchanges the recovery token once through `/api/claim/recovery`; the claim bearer token stays in memory and is removed after the 30-minute session expires.
+9. Claim status returns all planets in a multi-quantity order, and each available passport and keyfile is downloaded with `Authorization: Bearer <claim-token>`.
+
+## Claim routing and CORS
+
+The Next.js app proxies recovery, status, and download requests through same-origin `/api/claim/*`
+routes. This avoids exposing the dispenser to browser CORS requirements and prevents claim tokens
+from appearing in download URLs. Set `PLANETS_API_URL` on the server to the dispenser base URL.
+
+If the browser will call `api.orraah.com` directly instead of using the proxies, the dispenser must
+allow the production Orraah origin and the `Authorization` and `Content-Type` request headers.
 
 ## 6) Common issues
 

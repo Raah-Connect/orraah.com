@@ -4,7 +4,6 @@ import Link from "next/link";
 import { Suspense, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductId } from "@/lib/products";
-import ClaimTxnClient from "../claim/[txn]/ClaimTxnClient";
 
 const PRODUCT_WELCOME_COPY: Partial<Record<ProductId, { title: string; body: string }>> = {
   "founders-combo": {
@@ -13,11 +12,11 @@ const PRODUCT_WELCOME_COPY: Partial<Record<ProductId, { title: string; body: str
   },
   "planet-identity": {
     title: "Planet identity secured",
-    body: "Your order is complete. We are preparing your passport and key file claim flow now. If it is still processing, we retry every 5 seconds.",
+    body: "Your purchase is being fulfilled. When every planet credential is ready, we will email you a secure recovery link that is valid for 24 hours.",
   },
   "remote-access-custom-subdomain": {
     title: "Remote access reserved",
-    body: "Your Remote Access and Custom Subdomain spot is secured.  We will send rollout updates as remote access goes live.",
+    body: "Your Remote Access and Custom Subdomain spot is secured. We will send rollout updates as remote access goes live.",
   },
 };
 
@@ -27,7 +26,7 @@ function isProductId(value: string): value is ProductId {
 
 export default function WelcomePage() {
   return (
-    <Suspense fallback={<WelcomeCard title="Welcome to Orraah" body="Your checkout is complete. You can now continue to your dashboard and start using your plan." />}>
+    <Suspense fallback={<WelcomeCard title="Welcome to Orraah" body="Your checkout is complete." />}>
       <WelcomePageContent />
     </Suspense>
   );
@@ -35,54 +34,30 @@ export default function WelcomePage() {
 
 function WelcomePageContent() {
   const searchParams = useSearchParams();
-  const productParam = searchParams.get("product");
-  const storedPlanetTxn = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    try {
-      return window.sessionStorage.getItem("latest_planet_txn")?.trim() ?? "";
-    } catch {
-      return "";
-    }
-  }, []);
+  const productId = searchParams.get("product");
+  const productKey = productId && isProductId(productId) ? productId : null;
+  const product = productKey ? PRODUCT_CATALOG[productKey] : null;
+  const copy = useMemo(
+    () => productKey ? PRODUCT_WELCOME_COPY[productKey] : null,
+    [productKey]
+  );
 
-  const checkoutTransactionId =
-    searchParams.get("_ptxn")?.trim() ||
-    searchParams.get("ptxn")?.trim() ||
-    searchParams.get("transaction_id")?.trim() ||
-    (productParam === "planet-identity" ? storedPlanetTxn : "") ||
-    "";
-
-  if (checkoutTransactionId) {
-    return <ClaimTxnClient txn={checkoutTransactionId} />;
-  }
-
-  const productId = productParam && isProductId(productParam) ? productParam : null;
-  const product = productId ? PRODUCT_CATALOG[productId] : null;
-
-  const title = productId ? (PRODUCT_WELCOME_COPY[productId]?.title ?? `${product?.name} confirmed`) : "Welcome to Orraah";
-  const body = productId
-    ? (PRODUCT_WELCOME_COPY[productId]?.body ?? `Your checkout for ${product?.name ?? "your product"} is complete.`)
-    : "Your checkout is complete. You can now continue to your dashboard and start using your plan.";
-
-  return <WelcomeCard title={title} body={body} />;
+  return (
+    <WelcomeCard
+      title={copy?.title ?? (product ? `${product.name} confirmed` : "Welcome to Orraah")}
+      body={copy?.body ?? "Your checkout is complete. Check your email for next steps."}
+    />
+  );
 }
 
-function WelcomeCard({
-  title,
-  body,
-}: {
-  title: string;
-  body: string;
-}) {
+function WelcomeCard({ title, body }: { title: string; body: string }) {
   return (
     <main style={styles.main}>
       <section style={styles.card}>
-        <p style={styles.kicker}>Subscription active</p>
+        <p style={styles.kicker}>Purchase complete</p>
         <h1 style={styles.title}>{title}</h1>
         <p style={styles.text}>{body}</p>
-        <Link href="/" style={styles.link}>
-          Go to home
-        </Link>
+        <Link href="/" style={styles.link}>Go to home</Link>
       </section>
     </main>
   );

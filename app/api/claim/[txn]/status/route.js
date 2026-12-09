@@ -17,13 +17,21 @@ export async function GET(request, { params }) {
   }
 
   const { txn } = await params;
-  const response = await fetch(`${apiBase}/api/claim/${encodeURIComponent(txn)}/status`, {
-    method: "GET",
-    cache: "no-store",
-    headers: {
-      Authorization: authHeader,
-    },
-  });
+  let response;
+  try {
+    response = await fetch(`${apiBase}/api/claim/${encodeURIComponent(txn)}/status`, {
+      method: "GET",
+      cache: "no-store",
+      headers: {
+        Authorization: authHeader,
+      },
+    });
+  } catch {
+    return Response.json(
+      { error: "Claim service is unavailable" },
+      { status: 502 }
+    );
+  }
 
   const contentType = response.headers.get("content-type") ?? "application/json";
   const bodyText = await response.text();

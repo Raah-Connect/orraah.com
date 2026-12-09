@@ -1,302 +1,320 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 
 const POLL_INTERVAL_MS = 3000;
-const TOKEN_RETRY_INTERVAL_MS = 5000;
-const TOKEN_RETRY_MAX_MS = 5 * 60 * 1000;
-const TOKEN_RETRY_MAX_ATTEMPTS = Math.floor(TOKEN_RETRY_MAX_MS / TOKEN_RETRY_INTERVAL_MS);
-const GENERIC_NOT_FOUND_MESSAGE =
-  "We couldn't find a claim for this link yet. If checkout just completed, please wait a moment and retry.";
+const EXPIRY_WARNING_MS = 2 * 60 * 1000;
 
-type ClaimStatus = "unknown" | "processing" | "issued" | "claiming" | "claimed";
+type ClaimStatus = "processing" | "issued" | "claiming" | "claimed" | "unknown";
+type DownloadKind = "keyfile" | "passport";
 
 type PlanetClaim = {
   index: number;
   patp: string;
   status: ClaimStatus;
-  downloadPath: string | null;
-  passportPath: string | null;
   keyfilePath: string | null;
-  claimedAt: string | null;
+  passportPath: string | null;
 };
 
-type ParsedStatus = {
+type ClaimState = {
   status: ClaimStatus;
+  quantity: number | null;
+  completed: boolean;
   planets: PlanetClaim[];
 };
 
-type DownloadKind = "passport" | "keyfile";
+type ClaimSession = {
+  token: string;
+  expiresAtMs: number;
+};
 
-function normalizeClaimStatus(raw: unknown): ClaimStatus {
-  const normalized = String(raw ?? "").toLowerCase();
-  if (
-    normalized === "unknown" ||
-    normalized === "processing" ||
+function normalizeStatus(value: unknown): ClaimStatus {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized === "processing" ||
     normalized === "issued" ||
     normalized === "claiming" ||
     normalized === "claimed"
-  ) {
-    return normalized;
-  }
-  return "unknown";
+    ? normalized
+    : "unknown";
 }
 
-function normalizePatp(value: unknown, fallbackIndex: number) {
-  const patp = typeof value === "string" ? value.trim() : "";
-  return patp || `planet-${fallbackIndex}`;
+function readPath(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
 }
 
-function normalizePlanets(payload: Record<string, unknown>): PlanetClaim[] {
-  if (!Array.isArray(payload.planets)) return [];
-
-  const parsedPlanets: PlanetClaim[] = [];
-
-  for (let index = 0; index < payload.planets.length; index += 1) {
-    const raw = payload.planets[index];
-    if (!raw || typeof raw !== "object") continue;
-
-    const row = raw as Record<string, unknown>;
-    const parsedIndex = Number(row.index ?? index + 1);
-    const downloads =
-      row.downloads && typeof row.downloads === "object"
-        ? (row.downloads as Record<string, unknown>)
-        : null;
-
-    const passportPath =
-      (typeof downloads?.passport === "string" && downloads.passport.trim()) || null;
-    const keyfilePath =
-      (typeof downloads?.keyfile === "string" && downloads.keyfile.trim()) || null;
-    const downloadPathValue =
-      (typeof row.downloadPath === "string" && row.downloadPath.trim()) ||
-      (typeof row.download_path === "string" && row.download_path.trim()) ||
-      (typeof row.passportPath === "string" && row.passportPath.trim()) ||
-      (typeof row.passport_path === "string" && row.passport_path.trim()) ||
-      "";
-
-    parsedPlanets.push({
-      index: Number.isFinite(parsedIndex) && parsedIndex > 0 ? parsedIndex : index + 1,
-      patp: normalizePatp(row.patp ?? row.planet, index + 1),
-      status: normalizeClaimStatus(row.status),
-      downloadPath: downloadPathValue || null,
-      passportPath: passportPath ?? downloadPathValue ?? null,
-      keyfilePath,
-      claimedAt:
-        (typeof row.claimedAt === "string" && row.claimedAt) ||
-        (typeof row.claimed_at === "string" && row.claimed_at) ||
-        null,
-    });
-  }
-
-  return parsedPlanets;
+function readDownloadPath(row: Record<string, unknown>, kind: DownloadKind): string | null {
+  const downloads =
+    row.downloads && typeof row.downloads === "object"
+      ? (row.downloads as Record<string, unknown>)
+      : null;
+  const snakeCaseKey = kind === "keyfile" ? "keyfile_path" : "passport_path";
+  const camelCaseKey = kind === "keyfile" ? "keyfilePath" : "passportPath";
+  return (
+    readPath(downloads?.[kind]) ||
+    readPath(row[kind]) ||
+    readPath(row[camelCaseKey]) ||
+    readPath(row[snakeCaseKey]) ||
+    (kind === "passport" ? readPath(row.downloadPath) || readPath(row.download_path) : null)
+  );
 }
 
-function parseStatusPayload(payload: unknown): ParsedStatus {
-  if (!payload || typeof payload !== "object") {
-    return { status: "unknown", planets: [] };
-  }
-
+function parseClaimState(payload: unknown): ClaimState | null {
+  if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.planets)) return null;
+
+  const rawQuantity = Number(record.quantity);
+  const quantity =
+    Number.isFinite(rawQuantity) && rawQuantity >= 0 ? Math.floor(rawQuantity) : null;
+  const planets = record.planets.flatMap<PlanetClaim>((raw, index) => {
+    if (!raw || typeof raw !== "object") return [];
+    const row = raw as Record<string, unknown>;
+    const rawIndex = Number(row.index);
+    const patp = readPath(row.patp) ?? readPath(row.planet) ?? `planet-${index + 1}`;
+    return [{
+      index: Number.isFinite(rawIndex) && rawIndex > 0 ? rawIndex : index + 1,
+      patp,
+      status: normalizeStatus(row.status),
+      keyfilePath: readDownloadPath(row, "keyfile"),
+      passportPath: readDownloadPath(row, "passport"),
+    }];
+  });
+
+  const completed =
+    record.completed === true ||
+    normalizeStatus(record.status) === "claimed" ||
+    (quantity !== null && quantity > 0 && planets.length >= quantity &&
+      planets.every((planet) => planet.keyfilePath && planet.passportPath));
+
   return {
-    status: normalizeClaimStatus(record.status),
-    planets: normalizePlanets(record),
+    status: normalizeStatus(record.status),
+    quantity,
+    completed,
+    planets,
   };
 }
 
-function parseFileNameFromDisposition(disposition: string | null, fallback: string) {
+function fileNameFromDisposition(disposition: string | null, fallback: string): string {
   if (!disposition) return fallback;
   const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
   if (utf8Match?.[1]) {
-    return decodeURIComponent(utf8Match[1]);
+    try {
+      return decodeURIComponent(utf8Match[1]).replace(/[\\/:*?"<>|]/g, "_");
+    } catch {
+      return fallback;
+    }
   }
   const quotedMatch = disposition.match(/filename="([^"]+)"/i);
-  if (quotedMatch?.[1]) return quotedMatch[1];
-  return fallback;
+  return quotedMatch?.[1]?.replace(/[\\/:*?"<>|]/g, "_") || fallback;
+}
+
+function fallbackFileName(planet: PlanetClaim, kind: DownloadKind): string {
+  const name = planet.patp.replace(/^~/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+  return kind === "passport" ? `${name}-passport.zip` : `${name}.key`;
 }
 
 export default function ClaimTxnClient({ txn }: { txn: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const exchangeStarted = useRef(false);
+  const claimSession = useRef<ClaimSession | null>(null);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState<ClaimStatus>("processing");
-  const [planets, setPlanets] = useState<PlanetClaim[]>([]);
+  const [claim, setClaim] = useState<ClaimState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [retryInfo, setRetryInfo] = useState<string | null>(null);
-  const [retryAttempt, setRetryAttempt] = useState(0);
-  const [retryCountdownSec, setRetryCountdownSec] = useState(0);
-  const [activePlanetIndex, setActivePlanetIndex] = useState<number | null>(null);
-  const [claimToken, setClaimToken] = useState<string>("");
+  const [expired, setExpired] = useState(false);
+  const [expiryWarning, setExpiryWarning] = useState(false);
+  const [activeDownload, setActiveDownload] = useState<string | null>(null);
 
-  const canPoll = status === "processing" || status === "claiming";
-  const apiConfigured = true;
-  const showProgressPanel = loading || status === "processing" || Boolean(retryInfo);
-  const progressAttempt = Math.min(
-    Math.max(retryAttempt, showProgressPanel ? 1 : 0),
-    TOKEN_RETRY_MAX_ATTEMPTS
-  );
-  const progressWidthPct = Math.min((progressAttempt / TOKEN_RETRY_MAX_ATTEMPTS) * 100, 100);
+  const setTokenExpired = useCallback(() => {
+    claimSession.current = null;
+    setExpired(true);
+    setError(null);
+    setLoading(false);
+  }, []);
 
-  async function waitWithCountdown(seconds: number) {
-    for (let remaining = seconds; remaining > 0; remaining -= 1) {
-      setRetryCountdownSec(remaining);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+  const loadStatus = useCallback(async (session: ClaimSession, quiet = false) => {
+    if (Date.now() >= session.expiresAtMs) {
+      setTokenExpired();
+      return;
     }
-    setRetryCountdownSec(0);
-  }
+    if (!quiet) setLoading(true);
 
-  const mintClaimToken = useCallback(async () => {
-    const startedAt = Date.now();
+    try {
+      const response = await fetch(
+        `/api/claim/${encodeURIComponent(txn)}/status`,
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${session.token}` },
+        }
+      );
 
-    let attempt = 0;
-    while (Date.now() - startedAt < TOKEN_RETRY_MAX_MS) {
-      attempt += 1;
-      setRetryAttempt(attempt);
-      const response = await fetch("/api/claim/token", {
+      if (response.status === 401) {
+        setTokenExpired();
+        return;
+      }
+      if (response.status === 404) {
+        setClaim(null);
+        setError(null);
+        return;
+      }
+      if (!response.ok) {
+        setError("The claim service is unavailable right now. Please retry.");
+        return;
+      }
+
+      const parsed = parseClaimState(await response.json());
+      if (!parsed) {
+        setError("Your order fulfillment is not available yet. Please retry shortly.");
+        return;
+      }
+      setClaim(parsed);
+      setError(null);
+    } catch {
+      setError("Unable to reach the claim service. Check your connection and retry.");
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  }, [setTokenExpired, txn]);
+
+  useEffect(() => {
+    if (exchangeStarted.current) return;
+    exchangeStarted.current = true;
+
+    const recoveryToken = searchParams.get("recovery")?.trim() ?? "";
+    const cleanUrl = `/claim/${encodeURIComponent(txn)}`;
+    if (typeof window !== "undefined" && window.location.search.includes("recovery=")) {
+      router.replace(cleanUrl, { scroll: false });
+    }
+
+    if (!recoveryToken) {
+      queueMicrotask(() => {
+        setError("This claim link is missing its recovery token. Reopen the original email link.");
+        setLoading(false);
+      });
+      return;
+    }
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/claim/recovery", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ transactionId: txn, recoveryToken }),
+        });
+
+        if (response.status === 401) {
+          setError("This recovery link is invalid or has expired. Open the original email link again.");
+          return;
+        }
+        if (response.status === 404) {
+          setError("Your planet order is not ready yet. Reload after fulfillment completes.");
+          return;
+        }
+        if (!response.ok) {
+          setError("Unable to open this claim. Please retry or contact support.");
+          return;
+        }
+
+        const payload = await response.json() as { token?: unknown; expiresAt?: unknown };
+        const token = readPath(payload.token);
+        const expiresAtMs =
+          typeof payload.expiresAt === "string" ? Date.parse(payload.expiresAt) : Number.NaN;
+        if (!token || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+          setError("The claim session was incomplete or expired. Reopen the original email link.");
+          return;
+        }
+
+        const session = { token, expiresAtMs };
+        claimSession.current = session;
+        await loadStatus(session);
+      } catch {
+        setError("Unable to open this claim. Check your connection and retry.");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [loadStatus, router, searchParams, txn]);
+
+  useEffect(() => {
+    const session = claimSession.current;
+    if (!session) return;
+
+    const updateExpiry = () => {
+      const remaining = session.expiresAtMs - Date.now();
+      if (remaining <= 0) {
+        setTokenExpired();
+      } else if (remaining <= EXPIRY_WARNING_MS) {
+        setExpiryWarning(true);
+      }
+    };
+    updateExpiry();
+    const timer = window.setInterval(updateExpiry, 15_000);
+    return () => window.clearInterval(timer);
+  }, [loading, setTokenExpired]);
+
+  const incomplete =
+    claim !== null &&
+    (!claim.completed ||
+      (claim.quantity !== null && claim.planets.length < claim.quantity) ||
+      claim.status === "processing" ||
+      claim.status === "claiming");
+
+  useEffect(() => {
+    if (expired || (!incomplete && claim !== null)) return;
+    const timer = window.setInterval(() => {
+      const session = claimSession.current;
+      if (session) void loadStatus(session, true);
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [claim, expired, incomplete, loadStatus]);
+
+  const downloadAsset = useCallback(async (planet: PlanetClaim, kind: DownloadKind) => {
+    const session = claimSession.current;
+    const path = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
+    if (!path) return;
+    if (!session || Date.now() >= session.expiresAtMs) {
+      setTokenExpired();
+      return;
+    }
+
+    const downloadId = `${planet.index}-${kind}`;
+    setActiveDownload(downloadId);
+    setError(null);
+    try {
+      const response = await fetch("/api/claim/download", {
         method: "POST",
         cache: "no-store",
         headers: {
           "content-type": "application/json",
+          Authorization: `Bearer ${session.token}`,
         },
-        body: JSON.stringify({
-          transactionId: txn,
-        }),
+        body: JSON.stringify({ path }),
       });
 
-      if (response.status === 404) {
-        setRetryInfo("Claim still processing.");
-        await waitWithCountdown(TOKEN_RETRY_INTERVAL_MS / 1000);
-        continue;
-      }
-
-      if (!response.ok) {
-        setRetryInfo(null);
-        setRetryAttempt(0);
-        setRetryCountdownSec(0);
-        throw new Error(`claim_token_failed_${response.status}`);
-      }
-
-      const { token, expiresAt } = await response.json();
-      if (typeof token !== "string" || !token.trim()) {
-        setRetryInfo(null);
-        setRetryAttempt(0);
-        setRetryCountdownSec(0);
-        throw new Error("claim_token_missing");
-      }
-      if (typeof expiresAt !== "string" || !expiresAt.trim()) {
-        setRetryInfo(null);
-        setRetryAttempt(0);
-        setRetryCountdownSec(0);
-        throw new Error("claim_token_expiry_missing");
-      }
-
-      const normalizedToken = token.trim();
-      setClaimToken(normalizedToken);
-      setRetryInfo(null);
-      setRetryAttempt(0);
-      setRetryCountdownSec(0);
-      return normalizedToken;
-    }
-
-    setRetryInfo(null);
-    setRetryAttempt(0);
-    setRetryCountdownSec(0);
-    throw new Error("claim_token_timeout");
-  }, [txn]);
-
-  const loadStatus = useCallback(
-    async (showSpinner = false, overrideToken?: string) => {
-      if (!apiConfigured) {
-        setStatus("unknown");
-        setPlanets([]);
-        setError("Claim service is not configured.");
-        setLoading(false);
+      if (response.status === 401) {
+        setTokenExpired();
         return;
       }
-      if (showSpinner) {
-        setLoading(true);
+      if (response.status === 404 || response.status === 409) {
+        setError("That credential is not ready yet. Fulfillment is still in progress; try again shortly.");
+        return;
       }
-      setError(null);
-
-      try {
-        const bearerToken = overrideToken || claimToken || (await mintClaimToken());
-        const statusUrl = `/api/claim/${encodeURIComponent(txn)}/status`;
-        const response = await fetch(statusUrl, {
-          method: "GET",
-          cache: "no-store",
-          headers: {
-            Authorization: `Bearer ${bearerToken}`,
-          },
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok) {
-          setStatus("unknown");
-          setPlanets([]);
-          return;
-        }
-
-        const parsed = parseStatusPayload(payload);
-        setStatus(parsed.status);
-        setPlanets(parsed.planets);
-      } catch {
-        setError("Unable to load your claim status right now.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [apiConfigured, claimToken, mintClaimToken, txn]
-  );
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadStatus(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadStatus]);
-
-  useEffect(() => {
-    if (!canPoll || !apiConfigured) return;
-    const timer = window.setInterval(() => {
-      void loadStatus(false);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [apiConfigured, canPoll, loadStatus]);
-
-  const downloadPlanetAsset = useCallback(async (planet: PlanetClaim, kind: DownloadKind) => {
-    if (!apiConfigured) {
-      setError("Claim service is not configured.");
-      return;
-    }
-    setActivePlanetIndex(planet.index);
-    setError(null);
-
-    try {
-      const bearerToken = claimToken || (await mintClaimToken());
-      const normalizedPatp = planet.patp.replace(/^~/, "");
-      const defaultPath =
-        kind === "passport"
-          ? `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/passport`
-          : `/api/claim/${encodeURIComponent(txn)}/${encodeURIComponent(normalizedPatp)}/keyfile`;
-      const downloadUrl = `${defaultPath}?fresh=${Date.now()}-${crypto.randomUUID()}`;
-      const response = await fetch(downloadUrl, {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-        },
-      });
       if (!response.ok) {
-        throw new Error(`download_failed_${response.status}`);
+        setError("The download failed. Please retry.");
+        return;
       }
 
       const blob = await response.blob();
-      const fallbackName =
-        kind === "passport"
-          ? `${planet.patp.replace(/^~/, "")}-passport.zip`
-          : `${planet.patp.replace(/^~/, "")}.key`;
-      const fileName = parseFileNameFromDisposition(
+      const fileName = fileNameFromDisposition(
         response.headers.get("content-disposition"),
-        fallbackName
+        fallbackFileName(planet, kind)
       );
-
       const objectUrl = window.URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -304,120 +322,106 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      window.URL.revokeObjectURL(objectUrl);
-      await loadStatus(false, bearerToken);
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
     } catch {
-      setError("We couldn't complete that download. Please retry.");
+      setError("The download could not be completed. Check your connection and retry.");
     } finally {
-      setActivePlanetIndex(null);
+      setActiveDownload(null);
     }
-  }, [apiConfigured, claimToken, loadStatus, mintClaimToken, txn]);
+  }, [setTokenExpired]);
 
-  const content = useMemo(() => {
-    if (loading) {
-      return <p style={styles.text}>Checking your claim status...</p>;
-    }
+  if (expired) {
+    return (
+      <ClaimShell>
+        <p style={styles.error}>
+          Your secure claim session expired. Reopen the original recovery email link to continue.
+        </p>
+      </ClaimShell>
+    );
+  }
 
-    if (status === "unknown") {
-      return (
-        <>
-          <p style={styles.text}>{GENERIC_NOT_FOUND_MESSAGE}</p>
-          <button style={styles.secondaryButton} onClick={() => void loadStatus(true)}>
-            Retry
-          </button>
-        </>
-      );
-    }
+  return (
+    <ClaimShell>
+      {loading ? <p style={styles.text}>Securely opening your planet credentials...</p> : null}
 
-    if (status === "processing") {
-      return (
+      {claim ? (
         <>
           <p style={styles.text}>
-            Your order is processing. We&apos;re preparing your planet package now.
+            {incomplete
+              ? "Some credentials are still being prepared. Available files can be downloaded now; the remaining files will appear automatically."
+              : "Download and store every credential file securely."}
           </p>
-          <button style={styles.secondaryButton} onClick={() => void loadStatus(true)}>
-            Refresh
-          </button>
+          {claim.planets.length === 0 ? (
+            <p style={styles.notice}>No planets are ready yet. This page will refresh automatically.</p>
+          ) : (
+            <ul style={styles.list}>
+              {claim.planets.map((planet) => (
+                <li key={`${planet.index}-${planet.patp}`} style={styles.listItem}>
+                  <div style={styles.planetTitle}>
+                    <span>{planet.patp}</span>
+                    <span style={styles.planetMeta}>#{planet.index}</span>
+                  </div>
+                  <div style={styles.downloadActions}>
+                    {(["keyfile", "passport"] as const).map((kind) => {
+                      const available = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
+                      const id = `${planet.index}-${kind}`;
+                      return available ? (
+                        <button
+                          key={kind}
+                          style={kind === "passport" ? styles.primaryButton : styles.secondaryButton}
+                          disabled={activeDownload === id}
+                          onClick={() => void downloadAsset(planet, kind)}
+                        >
+                          {activeDownload === id
+                            ? "Preparing..."
+                            : kind === "passport" ? "Download passport" : "Download keyfile"}
+                        </button>
+                      ) : (
+                        <span key={kind} style={styles.pending}>
+                          {kind === "passport" ? "Passport" : "Keyfile"} pending
+                        </span>
+                      );
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
-      );
-    }
+      ) : null}
 
-    if (status === "claimed") {
-      return <p style={styles.text}>This order has already been claimed.</p>;
-    }
-
-    return (
-      <>
-        <p style={styles.text}>
-          Download each planet passport below. Check your downloads folder before closing this
-          page.
+      {!loading && error ? <p style={styles.error}>{error}</p> : null}
+      {!loading && !claim && !error ? (
+        <p style={styles.notice}>Fulfillment is still processing. This page will check again.</p>
+      ) : null}
+      {claim && incomplete ? (
+        <button
+          style={styles.refreshButton}
+          onClick={() => {
+            const session = claimSession.current;
+            if (session) void loadStatus(session);
+          }}
+        >
+          Refresh status
+        </button>
+      ) : null}
+      {expiryWarning ? (
+        <p style={styles.notice}>
+          This claim session expires soon. Reopen the original recovery email link if downloads are interrupted.
         </p>
-        <ul style={styles.list}>
-          {planets.map((planet) => {
-            const claimed = planet.status === "claimed" || Boolean(planet.claimedAt);
-            return (
-              <li key={`${planet.index}-${planet.patp}`} style={styles.listItem}>
-                <div style={styles.planetTitle}>
-                  <span>{planet.patp}</span>
-                  <span style={styles.planetMeta}>#{planet.index}</span>
-                </div>
-                <div>
-                  {claimed ? (
-                    <span style={styles.claimedText}>Already claimed</span>
-                  ) : (
-                    <div style={styles.downloadActions}>
-                      <button
-                        style={styles.primaryButton}
-                        disabled={activePlanetIndex === planet.index}
-                        onClick={() => void downloadPlanetAsset(planet, "passport")}
-                      >
-                        {activePlanetIndex === planet.index ? "Preparing..." : "Passport"}
-                      </button>
-                      <button
-                        style={styles.secondaryButton}
-                        disabled={activePlanetIndex === planet.index}
-                        onClick={() => void downloadPlanetAsset(planet, "keyfile")}
-                      >
-                        {activePlanetIndex === planet.index ? "Preparing..." : "Key file"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </>
-    );
-  }, [activePlanetIndex, loading, planets, status, loadStatus, downloadPlanetAsset]);
+      ) : null}
+    </ClaimShell>
+  );
+}
 
+function ClaimShell({ children }: { children: React.ReactNode }) {
   return (
     <main style={styles.main}>
       <section style={styles.card}>
         <p style={styles.kicker}>Planet claim</p>
-        <h1 style={styles.heading}>Claim your purchase</h1>
-        {content}
-        {showProgressPanel ? (
-          <div style={styles.retryPanel}>
-            <p style={styles.info}>{retryInfo ?? "Preparing your claim status..."}</p>
-            <p style={styles.retryText}>Attempt {progressAttempt} of {TOKEN_RETRY_MAX_ATTEMPTS}</p>
-            <p style={styles.retryText}>
-              {retryInfo ? `Retrying in ${retryCountdownSec || 5}s` : "Checking now..."}
-            </p>
-            <div style={styles.progressTrack}>
-              <div
-                style={{
-                  ...styles.progressFill,
-                  width: `${progressWidthPct}%`,
-                }}
-              />
-            </div>
-          </div>
-        ) : null}
-        {error ? <p style={styles.error}>{error}</p> : null}
-        <Link href="/store" style={styles.link}>
-          Back to store
-        </Link>
+        <h1 style={styles.heading}>Claim your credentials</h1>
+        {children}
+        <Link href="/store" style={styles.link}>Back to store</Link>
       </section>
     </main>
   );
@@ -489,6 +493,12 @@ const styles: Record<string, React.CSSProperties> = {
     color: "#4a5568",
     fontSize: "12px",
   },
+  downloadActions: {
+    display: "flex",
+    gap: "8px",
+    flexWrap: "wrap",
+    alignItems: "center",
+  },
   primaryButton: {
     border: "none",
     borderRadius: "10px",
@@ -508,56 +518,38 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700,
     padding: "10px 14px",
     cursor: "pointer",
-    marginBottom: "8px",
   },
-  downloadActions: {
-    display: "flex",
-    gap: "8px",
-    flexWrap: "wrap",
-  },
-  claimedText: {
+  refreshButton: {
+    marginTop: "12px",
+    border: "1px solid #1452b3",
+    borderRadius: "10px",
+    background: "#ffffff",
     color: "#1452b3",
+    padding: "10px 14px",
     fontWeight: 700,
-    fontSize: "14px",
+    cursor: "pointer",
+  },
+  pending: {
+    color: "#64748b",
+    fontSize: "13px",
   },
   error: {
     marginTop: "12px",
     marginBottom: "12px",
     color: "#b91c1c",
   },
-  info: {
+  notice: {
     marginTop: "12px",
-    marginBottom: "8px",
-    color: "#1452b3",
-  },
-  retryPanel: {
-    marginTop: "4px",
     marginBottom: "12px",
-  },
-  retryText: {
-    margin: 0,
-    marginBottom: "6px",
+    padding: "10px 12px",
+    borderRadius: "8px",
+    background: "#eff6ff",
     color: "#1452b3",
-    fontSize: "13px",
-    fontFamily: "DM Mono, monospace",
-  },
-  progressTrack: {
-    width: "100%",
-    maxWidth: "320px",
-    height: "8px",
-    borderRadius: "999px",
-    background: "#dbeafe",
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    borderRadius: "999px",
-    background: "#1a6fe8",
-    transition: "width 0.2s ease",
+    lineHeight: 1.5,
   },
   link: {
     display: "inline-flex",
-    marginTop: "10px",
+    marginTop: "16px",
     color: "#1452b3",
     textDecoration: "none",
     fontWeight: 700,

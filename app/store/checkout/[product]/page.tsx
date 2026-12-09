@@ -3,7 +3,7 @@
 import { initializePaddle, type Paddle } from "@paddle/paddle-js";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductConfig, type ProductId } from "@/lib/products";
 
 const PADDLE_CLIENT_TOKEN = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
@@ -71,7 +71,6 @@ function resolveCheckoutErrorMessage(detail: unknown, debugMeta: string): string
 
 export default function ProductCheckoutPage() {
   const params = useParams<{ product: string }>();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,8 +131,6 @@ export default function ProductCheckoutPage() {
     setLoading(true);
     setError(null);
 
-    const isPlanetIdentity = product.id === "planet-identity";
-
     try {
       if (!product.paddlePriceId) {
         setError("Missing Paddle price ID for this product.");
@@ -172,23 +169,6 @@ export default function ProductCheckoutPage() {
         pwCustomer,
         debug: false,
         eventCallback: (event) => {
-          if (isPlanetIdentity && event.name === "checkout.completed") {
-            const detail = (event.data ?? null) as Record<string, unknown> | null;
-            const transactionId =
-              (typeof detail?.["transaction_id"] === "string" && detail["transaction_id"].trim()) ||
-              (typeof detail?.["id"] === "string" && detail["id"].trim()) ||
-              "";
-            if (transactionId) {
-              try {
-                window.sessionStorage.setItem("latest_planet_txn", transactionId);
-              } catch {
-                // Ignore storage write errors.
-              }
-              router.push(`/claim/${encodeURIComponent(transactionId)}`);
-              return;
-            }
-          }
-
           if (event.name === "checkout.error") {
             setError(resolveCheckoutErrorMessage(event.detail, debugMeta));
           }
@@ -224,7 +204,7 @@ export default function ProductCheckoutPage() {
         ...(discountCode ? { discountCode } : {}),
       };
 
-      if (isPlanetIdentity) {
+      if (product.id === "planet-identity") {
         delete customData.fulfillmentMode;
         if (customerId) {
           customData.customer_id = customerId;
