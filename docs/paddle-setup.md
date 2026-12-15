@@ -100,6 +100,16 @@ https://your-tunnel-domain/api/webhook
 8. The browser exchanges the recovery token once through `/api/claim/recovery`; the claim bearer token stays in memory and is removed after the 30-minute session expires.
 9. Claim status returns all planets in a multi-quantity order, and each available passport and keyfile is downloaded with `Authorization: Bearer <claim-token>`.
 
+## Browser downloads after planet checkout
+
+Set server-only `PADDLE_API_KEY` with transaction read access and `DISPENSER_ADMIN_TOKEN`.
+The dispenser must support `POST /v1/claims/token`. Verify this in sandbox before rollout.
+Checkout sends a SHA-256 digest to Paddle and passes the random proof through tab session
+storage to the claim page. The page removes it immediately. Within one hour of transaction
+creation, `/api/claim/checkout` verifies the proof, planet price and payment against Paddle
+before requesting a 30-minute claim session. Test that opening the bare claim URL in
+another browser requires the email link, and that the email link still works after checkout.
+
 ## Claim routing and CORS
 
 The Next.js app proxies recovery, status, and download requests through same-origin `/api/claim/*`

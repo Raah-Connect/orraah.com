@@ -77,7 +77,7 @@ async function fetchFounderCountsFromDroplet() {
   }
 
   const headers = {
-    "Content-Type": "application/json",
+    Accept: "application/json",
   };
 
   const authToken = process.env.ORDER_DB_TOKEN ?? process.env.FOUNDER_ORDER_DB_TOKEN;
@@ -95,14 +95,26 @@ async function fetchFounderCountsFromDroplet() {
         cache: "no-store",
       });
 
-      if (!response.ok) {
-        const errorPayload = await response.text();
-        failures.push(`(${readUrl}) ${response.status} ${errorPayload.slice(0, 120)}`);
+      const body = await response.text();
+      const url = new URL(readUrl);
+      const summary = `${url.origin}${url.pathname} HTTP ${response.status}, ${new TextEncoder().encode(body).length} bytes`;
+      if (!response.ok || !body.trim()) {
+        failures.push(summary);
         continue;
       }
 
-      const payload = await response.json();
-      const products = Array.isArray(payload?.products) ? payload.products : [];
+      let payload;
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        failures.push(`${summary}, invalid JSON`);
+        continue;
+      }
+      if (!Array.isArray(payload?.products)) {
+        failures.push(`${summary}, missing products array`);
+        continue;
+      }
+      const products = payload.products;
       return {
         configured: true,
         products,
@@ -110,11 +122,12 @@ async function fetchFounderCountsFromDroplet() {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown fetch error";
-      failures.push(`(${readUrl}) ${message}`);
+      failures.push(message);
     }
   }
 
-  throw new Error(`Droplet slot API fetch failed for all candidates: ${failures.join(" | ")}`);
+  console.warn("Founder slot counts unavailable:", failures.join(" | "));
+  return null;
 }
 
 export async function GET() {
@@ -139,56 +152,47 @@ export async function GET() {
     });
   }
 
-  try {
-    const dropletData = await fetchFounderCountsFromDroplet();
-    const dropletProductsById = new Map(
-      dropletData.products
-        .filter((item) => item && typeof item.id === "string")
-        .map((item) => [item.id, item])
-    );
-
-    const products = FOUNDER_PRODUCTS.map((product) => {
-      const fromDroplet = dropletProductsById.get(product.id);
-      const soldCandidate = Number(fromDroplet?.sold ?? fromDroplet?.count ?? 0);
-      const sold = Number.isFinite(soldCandidate) && soldCandidate >= 0 ? soldCandidate : 0;
-      const remaining = Math.max(FOUNDER_SLOT_LIMIT - sold, 0);
-      return {
-        id: product.id,
-        label: product.label,
-        sold,
-        remaining: Number.isFinite(Number(fromDroplet?.remaining))
-          ? Math.max(Number(fromDroplet.remaining), 0)
-          : remaining,
-        limit: Number.isFinite(Number(fromDroplet?.limit))
-          ? Number(fromDroplet.limit)
-          : FOUNDER_SLOT_LIMIT,
-        soldOut: typeof fromDroplet?.soldOut === "boolean" ? fromDroplet.soldOut : remaining === 0,
-        deliveryWindow: fromDroplet?.deliveryWindow ?? product.deliveryWindow,
-      };
-    });
-
-    return Response.json({
-      configured: true,
-      products,
-      asOf: dropletData.asOf ?? new Date().toISOString(),
-    });
-  } catch (error) {
-    console.error("Founder slot count error:", error);
-    const message = error instanceof Error ? error.message : "Unknown error";
-    const lowered = message.toLowerCase();
-
-    let clientError = "Unable to fetch founder slot counts from droplet right now.";
-    if (lowered.includes("401") || lowered.includes("403") || lowered.includes("unauthorized") || lowered.includes("forbidden")) {
-      clientError = "Droplet slot endpoint rejected authentication. Verify ORDER_DB_TOKEN matches the droplet API.";
-    }
-
+  const dropletData = await fetchFounderCountsFromDroplet();
+  if (!dropletData) {
+    // The store uses its static reservation copy when live counts are unavailable.
     return Response.json(
-      {
-        configured: true,
-        error: clientError,
-        asOf: new Date().toISOString(),
-      },
-      { status: 502 }
+      { configured: true, available: false, products: [] },
+      { headers: { "Cache-Control": "no-store" } }
     );
   }
+
+  const dropletProductsById = new Map(
+    dropletData.products
+      .filter((item) => item && typeof item.id === "string")
+      .map((item) => [item.id, item])
+  );
+
+  const products = FOUNDER_PRODUCTS.flatMap((product) => {
+    const fromDroplet = dropletProductsById.get(product.id);
+    const count = fromDroplet?.sold ?? fromDroplet?.count;
+    if (count == null || String(count).trim() === "") return [];
+    const sold = Number(count);
+    if (!Number.isSafeInteger(sold) || sold < 0) return [];
+    const remaining = Math.max(FOUNDER_SLOT_LIMIT - sold, 0);
+    return {
+      id: product.id,
+      label: product.label,
+      sold,
+      remaining: Number.isFinite(Number(fromDroplet?.remaining))
+        ? Math.max(Number(fromDroplet.remaining), 0)
+        : remaining,
+      limit: Number.isFinite(Number(fromDroplet?.limit))
+        ? Number(fromDroplet.limit)
+        : FOUNDER_SLOT_LIMIT,
+      soldOut: typeof fromDroplet?.soldOut === "boolean" ? fromDroplet.soldOut : remaining === 0,
+      deliveryWindow: fromDroplet?.deliveryWindow ?? product.deliveryWindow,
+    };
+  });
+
+  return Response.json({
+    configured: true,
+    available: products.length > 0,
+    products,
+    asOf: dropletData.asOf ?? new Date().toISOString(),
+  });
 }

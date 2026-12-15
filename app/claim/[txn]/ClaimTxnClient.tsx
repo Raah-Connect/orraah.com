@@ -128,6 +128,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
   const [expired, setExpired] = useState(false);
   const [expiryWarning, setExpiryWarning] = useState(false);
   const [activeDownload, setActiveDownload] = useState<string | null>(null);
+  const [bootPlanet, setBootPlanet] = useState<string | null>(null);
 
   const setTokenExpired = useCallback(() => {
     claimSession.current = null;
@@ -191,7 +192,16 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
       router.replace(cleanUrl, { scroll: false });
     }
 
+    let proof: string | null = null;
     if (!recoveryToken) {
+      try {
+        proof = sessionStorage.getItem(`planet-proof:${txn}`);
+        sessionStorage.removeItem(`planet-proof:${txn}`);
+      } catch {
+        // Use the email link if storage is unavailable.
+      }
+    }
+    if (!recoveryToken && !proof) {
       queueMicrotask(() => {
         setError("This claim link is missing its recovery token. Reopen the original email link.");
         setLoading(false);
@@ -201,12 +211,22 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
 
     void (async () => {
       try {
-        const response = await fetch("/api/claim/recovery", {
+        const exchange = () => fetch(proof ? "/api/claim/checkout" : "/api/claim/recovery", {
           method: "POST",
           cache: "no-store",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ transactionId: txn, recoveryToken }),
+          body: JSON.stringify({ transactionId: txn, recoveryToken, proof }),
         });
+
+        let response = await exchange();
+        for (let attempt = 0; proof && response.status === 409 && attempt < 12; attempt++) {
+          await new Promise(resolve => window.setTimeout(resolve, 2500));
+          response = await exchange();
+        }
+        if (proof && !response.ok) {
+          setError("Your purchase is complete. Open the secure link in your email to download your planet credentials.");
+          return;
+        }
 
         if (response.status === 401) {
           setError("This recovery link is invalid or has expired. Open the original email link again.");
@@ -234,7 +254,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
         claimSession.current = session;
         await loadStatus(session);
       } catch {
-        setError("Unable to open this claim. Check your connection and retry.");
+        setError("Unable to open this claim. Check your connection and open the secure link in your email.");
       } finally {
         setLoading(false);
       }
@@ -274,7 +294,11 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
     return () => window.clearInterval(timer);
   }, [claim, expired, incomplete, loadStatus]);
 
-  const downloadAsset = useCallback(async (planet: PlanetClaim, kind: DownloadKind) => {
+  const downloadAsset = useCallback(async (
+    planet: PlanetClaim,
+    kind: DownloadKind,
+    showBootInstructions = false
+  ) => {
     const session = claimSession.current;
     const path = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
     if (!path) return;
@@ -285,6 +309,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
 
     const downloadId = `${planet.index}-${kind}`;
     setActiveDownload(downloadId);
+    if (showBootInstructions) setBootPlanet(null);
     setError(null);
     try {
       const response = await fetch("/api/claim/download", {
@@ -323,6 +348,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
       anchor.click();
       anchor.remove();
       window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
+      if (showBootInstructions) setBootPlanet(planet.patp);
     } catch {
       setError("The download could not be completed. Check your connection and retry.");
     } finally {
@@ -362,6 +388,15 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
                     <span style={styles.planetMeta}>#{planet.index}</span>
                   </div>
                   <div style={styles.downloadActions}>
+                    {planet.keyfilePath ? (
+                      <button
+                        style={styles.primaryButton}
+                        disabled={activeDownload !== null}
+                        onClick={() => void downloadAsset(planet, "keyfile", true)}
+                      >
+                        Download keyfile for Orraah
+                      </button>
+                    ) : null}
                     {(["keyfile", "passport"] as const).map((kind) => {
                       const available = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
                       const id = `${planet.index}-${kind}`;
@@ -383,6 +418,12 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
                       );
                     })}
                   </div>
+                  {bootPlanet === planet.patp ? (
+                    <p role="status" style={styles.notice}>
+                      Once the download finishes, open Orraah Urbit Ship Manager. Use the
+                      downloaded keyfile to boot {planet.patp}.
+                    </p>
+                  ) : null}
                 </li>
               ))}
             </ul>

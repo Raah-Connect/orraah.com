@@ -3,7 +3,7 @@
 import { initializePaddle, type Paddle } from "@paddle/paddle-js";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { PRODUCT_CATALOG, type ProductConfig, type ProductId } from "@/lib/products";
 
 const PADDLE_CLIENT_TOKEN = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
@@ -70,6 +70,7 @@ function resolveCheckoutErrorMessage(detail: unknown, debugMeta: string): string
 }
 
 export default function ProductCheckoutPage() {
+  const router = useRouter();
   const params = useParams<{ product: string }>();
   const searchParams = useSearchParams();
   const [loading, setLoading] = useState(false);
@@ -163,12 +164,31 @@ export default function ProductCheckoutPage() {
         return;
       }
 
+      const planet = product.id === "planet-identity";
+      const proof = planet && window.crypto?.subtle
+        ? crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "")
+        : "";
       const paddle: Paddle | undefined = await initializePaddle({
         environment,
         token,
         pwCustomer,
         debug: false,
         eventCallback: (event) => {
+          if (planet && event.name === "checkout.completed") {
+            paddle?.Checkout.close();
+            const txn = event.data?.transaction_id;
+            if (proof && txn) {
+              try {
+                sessionStorage.setItem(`planet-proof:${txn}`, proof);
+                router.replace(`/claim/${encodeURIComponent(txn)}`);
+                return;
+              } catch {
+                // Private browsing may block storage. Email recovery still works.
+              }
+            }
+            router.replace("/welcome?product=planet-identity");
+            return;
+          }
           if (event.name === "checkout.error") {
             setError(resolveCheckoutErrorMessage(event.detail, debugMeta));
           }
@@ -205,6 +225,12 @@ export default function ProductCheckoutPage() {
       };
 
       if (product.id === "planet-identity") {
+        if (proof) {
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(proof));
+          customData.claimDigest = Array.from(new Uint8Array(digest), byte =>
+            byte.toString(16).padStart(2, "0")
+          ).join("");
+        }
         delete customData.fulfillmentMode;
         if (customerId) {
           customData.customer_id = customerId;
@@ -221,7 +247,7 @@ export default function ProductCheckoutPage() {
         settings: {
           displayMode: "overlay",
           variant: "one-page",
-          successUrl: `${window.location.origin}/welcome?product=${encodeURIComponent(product.id)}`,
+          successUrl: planet ? undefined : `${window.location.origin}/welcome?product=${encodeURIComponent(product.id)}`,
         },
       });
     } catch (checkoutError) {
