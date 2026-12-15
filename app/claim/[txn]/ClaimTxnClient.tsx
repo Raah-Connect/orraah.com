@@ -13,6 +13,7 @@ type DownloadKind = "keyfile" | "passport";
 type PlanetClaim = {
   index: number;
   patp: string;
+  keyRevision: number | null;
   status: ClaimStatus;
   keyfilePath: string | null;
   passportPath: string | null;
@@ -78,6 +79,8 @@ function parseClaimState(payload: unknown): ClaimState | null {
     return [{
       index: Number.isFinite(rawIndex) && rawIndex > 0 ? rawIndex : index + 1,
       patp,
+      keyRevision: typeof row.keyRevision === "number" &&
+        Number.isSafeInteger(row.keyRevision) && row.keyRevision > 0 ? row.keyRevision : null,
       status: normalizeStatus(row.status),
       keyfilePath: readDownloadPath(row, "keyfile"),
       passportPath: readDownloadPath(row, "passport"),
@@ -108,13 +111,17 @@ function fileNameFromDisposition(disposition: string | null, fallback: string): 
       return fallback;
     }
   }
-  const quotedMatch = disposition.match(/filename="([^"]+)"/i);
-  return quotedMatch?.[1]?.replace(/[\\/:*?"<>|]/g, "_") || fallback;
+  const match = disposition.match(/(?:^|;)\s*filename=(?:"([^"]+)"|([^;\s]+))/i);
+  return (match?.[1] ?? match?.[2])?.replace(/[\\/:*?"<>|]/g, "_") || fallback;
 }
 
-function fallbackFileName(planet: PlanetClaim, kind: DownloadKind): string {
+function downloadFileName(planet: PlanetClaim, kind: DownloadKind, disposition: string | null): string {
   const name = planet.patp.replace(/^~/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
-  return kind === "passport" ? `${name}-passport.zip` : `${name}.key`;
+  if (kind === "keyfile" && planet.keyRevision !== null) {
+    return `${name}-${planet.keyRevision}.key`;
+  }
+  const fallback = kind === "passport" ? `${name}-passport.zip` : `${name}.key`;
+  return fileNameFromDisposition(disposition, fallback);
 }
 
 export default function ClaimTxnClient({ txn }: { txn: string }) {
@@ -335,10 +342,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
       }
 
       const blob = await response.blob();
-      const fileName = fileNameFromDisposition(
-        response.headers.get("content-disposition"),
-        fallbackFileName(planet, kind)
-      );
+      const fileName = downloadFileName(planet, kind, response.headers.get("content-disposition"));
       const objectUrl = window.URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
