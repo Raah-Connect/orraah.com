@@ -296,8 +296,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
 
   const downloadAsset = useCallback(async (
     planet: PlanetClaim,
-    kind: DownloadKind,
-    showBootInstructions = false
+    kind: DownloadKind
   ) => {
     const session = claimSession.current;
     const path = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
@@ -309,7 +308,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
 
     const downloadId = `${planet.index}-${kind}`;
     setActiveDownload(downloadId);
-    if (showBootInstructions) setBootPlanet(null);
+    if (kind === "keyfile") setBootPlanet(null);
     setError(null);
     try {
       const response = await fetch("/api/claim/download", {
@@ -348,7 +347,7 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
       anchor.click();
       anchor.remove();
       window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 0);
-      if (showBootInstructions) setBootPlanet(planet.patp);
+      if (kind === "keyfile") setBootPlanet(planet.patp);
     } catch {
       setError("The download could not be completed. Check your connection and retry.");
     } finally {
@@ -388,22 +387,13 @@ export default function ClaimTxnClient({ txn }: { txn: string }) {
                     <span style={styles.planetMeta}>#{planet.index}</span>
                   </div>
                   <div style={styles.downloadActions}>
-                    {planet.keyfilePath ? (
-                      <button
-                        style={styles.primaryButton}
-                        disabled={activeDownload !== null}
-                        onClick={() => void downloadAsset(planet, "keyfile", true)}
-                      >
-                        Download keyfile for Orraah
-                      </button>
-                    ) : null}
                     {(["keyfile", "passport"] as const).map((kind) => {
                       const available = kind === "keyfile" ? planet.keyfilePath : planet.passportPath;
                       const id = `${planet.index}-${kind}`;
                       return available ? (
                         <button
                           key={kind}
-                          style={kind === "passport" ? styles.primaryButton : styles.secondaryButton}
+                          style={styles.primaryButton}
                           disabled={activeDownload === id}
                           onClick={() => void downloadAsset(planet, kind)}
                         >
@@ -545,16 +535,6 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: "10px",
     background: "#1a6fe8",
     color: "#ffffff",
-    fontSize: "14px",
-    fontWeight: 700,
-    padding: "10px 14px",
-    cursor: "pointer",
-  },
-  secondaryButton: {
-    border: "1px solid #1452b3",
-    borderRadius: "10px",
-    background: "transparent",
-    color: "#1452b3",
     fontSize: "14px",
     fontWeight: 700,
     padding: "10px 14px",
